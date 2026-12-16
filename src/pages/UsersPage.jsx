@@ -8,6 +8,8 @@ import { formatDate } from '../lib/utils'
 import { Input, Label, Select, Card, Badge } from '../components/ui/index'
 import { Button } from '../components/ui/button'
 import { useToast, ToastContainer } from '../hooks/useToast'
+import Pagination from '../components/ui/pagination'
+import usePagination from '../hooks/usePagination'
 
 export default function UsersPage() {
   const [users, setUsers] = useState([])
@@ -83,6 +85,17 @@ export default function UsersPage() {
       setSavingModulesFor(null)
     }
   }
+
+  const [search, setSearch] = useState('')
+  const [roleFilter, setRoleFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
+  const term = search.trim().toLowerCase()
+  const filtered = users.filter(u =>
+    (!roleFilter || u.role === roleFilter) &&
+    (!statusFilter || Boolean(u.is_active) === (statusFilter === 'active')) &&
+    (!term || `${u.name} ${u.email}`.toLowerCase().includes(term))
+  )
+  const { pageItems, props: paging } = usePagination(filtered, `${term}|${roleFilter}|${statusFilter}`)
 
   return (
     <div className="max-w-4xl space-y-6 animate-fade-in">
@@ -161,6 +174,21 @@ export default function UsersPage() {
         </Card>
       )}
 
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <Input placeholder="Search name or email…" value={search}
+          onChange={e => setSearch(e.target.value)} className="col-span-2" />
+        <Select aria-label="Filter by role" value={roleFilter} onChange={e => setRoleFilter(e.target.value)}>
+          <option value="">All roles</option>
+          <option value="admin">Admin</option>
+          <option value="attendant">Attendant</option>
+        </Select>
+        <Select aria-label="Filter by status" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+          <option value="">All statuses</option>
+          <option value="active">Active</option>
+          <option value="inactive">Inactive</option>
+        </Select>
+      </div>
+
       {/* Users table */}
       <Card>
         <div className="overflow-x-auto">
@@ -179,7 +207,9 @@ export default function UsersPage() {
             <tbody>
               {loading ? (
                 <tr><td colSpan="7" className="text-center py-8 text-muted-foreground">Loading...</td></tr>
-              ) : users.map(u => (
+              ) : filtered.length === 0 ? (
+                <tr><td colSpan="7" className="text-center py-8 text-muted-foreground">No users found</td></tr>
+              ) : pageItems.map(u => (
                 <tr key={u.id}>
                   <td className="font-medium">{u.name}</td>
                   <td className="text-sm text-muted-foreground">{u.email}</td>
@@ -233,6 +263,7 @@ export default function UsersPage() {
             </tbody>
           </table>
         </div>
+        <Pagination {...paging} />
       </Card>
 
       <div className="bg-secondary/50 rounded-xl p-4 text-sm text-muted-foreground">

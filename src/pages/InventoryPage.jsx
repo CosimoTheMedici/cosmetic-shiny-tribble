@@ -10,34 +10,73 @@ import { Input, Select, Badge, Card } from '../components/ui/index'
 import { Button } from '../components/ui/button'
 import useAuthStore from '../store/authStore'
 import ProductFormModal from '../components/inventory/ProductFormModal'
+import Pagination from '../components/ui/pagination'
+import useDebounce from '../hooks/useDebounce'
+
+const NO_FILTERS = { category: '', brand: '', status: '', sort: 'name_asc' }
 
 export default function InventoryPage() {
   const [products, setProducts] = useState([])
   const [categories, setCategories] = useState([])
+  const [brands, setBrands] = useState([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [search, setSearch] = useState('')
-  const [categoryFilter, setCategoryFilter] = useState('')
+  const [filters, setFilters] = useState(NO_FILTERS)
+  const [page, setPage] = useState(1)
+  const [limit, setLimit] = useState(20)
+  const [total, setTotal] = useState(0)
+  const [pages, setPages] = useState(1)
+  const [summary, setSummary] = useState({ retail_value: 0, low_stock_count: 0 })
+  const [reloadKey, setReloadKey] = useState(0)
   const [showForm, setShowForm] = useState(false)
   const [editProduct, setEditProduct] = useState(null)
   const { user } = useAuthStore()
   const navigate = useNavigate()
   const isAdmin = user?.role === 'admin'
+  const debouncedSearch = useDebounce(search.trim(), 300)
 
-  async function load() {
-    setLoading(true)
-    try {
-      const [prodRes, catRes] = await Promise.all([
-        api.get('/products', { params: { search, category: categoryFilter, limit: 100 } }),
-        api.get('/categories')
-      ])
-      setProducts(prodRes.data.products)
-      setCategories(catRes.data.categories)
-    } finally {
-      setLoading(false)
-    }
+  useEffect(() => { setPage(1) }, [debouncedSearch])
+
+  function setFilter(key, value) {
+    setFilters(f => ({ ...f, [key]: value }))
+    setPage(1)
   }
 
-  useEffect(() => { load() }, [search, categoryFilter])
+  function clearFilters() {
+    setSearch('')
+    setFilters(NO_FILTERS)
+    setPage(1)
+  }
+
+  useEffect(() => {
+    api.get('/categories').then(r => setCategories(r.data.categories)).catch(() => {})
+    api.get('/products/brands').then(r => setBrands(r.data.brands)).catch(() => {})
+  }, [reloadKey])
+
+  useEffect(() => {
+    // Cancel the previous request so a slow, older response can't overwrite a newer one
+    const controller = new AbortController()
+    setLoading(true)
+    setError('')
+    api.get('/products', {
+      params: { search: debouncedSearch, ...filters, page, limit },
+      signal: controller.signal,
+    }).then(({ data }) => {
+      const lastPage = Math.max(1, data.pagination.pages)
+      if (page > lastPage) return setPage(lastPage)
+      setProducts(data.products)
+      setTotal(data.pagination.total)
+      setPages(lastPage)
+      if (data.summary) setSummary(data.summary)
+      setLoading(false)
+    }).catch(() => {
+      if (controller.signal.aborted) return
+      setError('Could not load products. Check your connection and try again.')
+      setLoading(false)
+    })
+    return () => controller.abort()
+  }, [debouncedSearch, filters, page, limit, reloadKey])
 
   function openEdit(product) {
     setEditProduct(product)
@@ -47,11 +86,10 @@ export default function InventoryPage() {
   function closeForm() {
     setShowForm(false)
     setEditProduct(null)
-    load()
+    setReloadKey(k => k + 1)
   }
 
-  const totalValue = products.reduce((s, p) => s + p.quantity_in_stock * parseFloat(p.selling_price), 0)
-  const lowStockCount = products.filter(p => p.is_low_stock).length
+  const hasFilters = search || Object.keys(NO_FILTERS).some(k => filters[k] !== NO_FILTERS[k])
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -59,13 +97,13 @@ export default function InventoryPage() {
         <div>
           <h1 className="font-display text-2xl font-semibold">Inventory</h1>
           <p className="text-sm text-muted-foreground mt-0.5">
-            {products.length} products · Retail value: {formatKES(totalValue)}
+            {total} products · Retail value: {formatKES(summary.retail_value)}
           </p>
         </div>
         {isAdmin && (
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => navigate('/inventory/low-stock')} className="gap-2">
-              <AlertTriangle size={15} /> Low Stock ({lowStockCount})
+              <AlertTriangle size={15} /> Low Stock ({summary.low_stock_count})
             </Button>
             <Button onClick={() => setShowForm(true)} className="gap-2">
               <Plus size={15} /> Add Product
@@ -74,26 +112,51 @@ export default function InventoryPage() {
         )}
       </div>
 
-      {/* Search + Filter */}
-      <div className="flex gap-3">
-        <div className="relative flex-1">
+      {/* Search + Filters */}
+      <div className="space-y-3">
+        <div className="relative">
           <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
           <Input
-            placeholder="Search products…"
+            placeholder="Search name, brand, SKU, barcode… (e.g. mentor grade 4)"
             className="pl-9"
             value={search}
             onChange={e => setSearch(e.target.value)}
           />
         </div>
-        <Select value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} className="w-44">
-          <option value="">All categories</option>
-          {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </Select>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <Select aria-label="Category" value={filters.category} onChange={e => setFilter('category', e.target.value)}>
+            <option value="">All categories</option>
+            {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </Select>
+          <Select aria-label="Brand" value={filters.brand} onChange={e => setFilter('brand', e.target.value)}>
+            <option value="">All brands</option>
+            {brands.map(b => <option key={b} value={b}>{b}</option>)}
+          </Select>
+          <Select aria-label="Stock status" value={filters.status} onChange={e => setFilter('status', e.target.value)}>
+            <option value="">All stock levels</option>
+            <option value="in_stock">In stock</option>
+            <option value="low_stock">Low stock</option>
+            <option value="out_of_stock">Out of stock</option>
+          </Select>
+          <Select aria-label="Sort by" value={filters.sort} onChange={e => setFilter('sort', e.target.value)}>
+            <option value="name_asc">Name A–Z</option>
+            <option value="name_desc">Name Z–A</option>
+            <option value="price_asc">Price: low to high</option>
+            <option value="price_desc">Price: high to low</option>
+            <option value="stock_asc">Stock: low to high</option>
+            <option value="stock_desc">Stock: high to low</option>
+            <option value="newest">Newest first</option>
+          </Select>
+        </div>
+        {hasFilters && (
+          <button onClick={clearFilters} className="text-xs text-primary hover:underline">Clear filters</button>
+        )}
+        {error && <p className="text-sm text-destructive">{error}</p>}
       </div>
 
       {/* Product table */}
       <Card>
-        <div className="overflow-x-auto">
+        <div className={`overflow-x-auto transition-opacity ${loading && products.length ? 'opacity-60' : ''}`}>
           <table className="w-full data-table">
             <thead>
               <tr>
@@ -108,7 +171,7 @@ export default function InventoryPage() {
               </tr>
             </thead>
             <tbody>
-              {loading ? (
+              {loading && products.length === 0 ? (
                 <tr><td colSpan="8" className="text-center py-8 text-muted-foreground">Loading...</td></tr>
               ) : products.length === 0 ? (
                 <tr><td colSpan="8" className="text-center py-8 text-muted-foreground">
@@ -160,6 +223,8 @@ export default function InventoryPage() {
             </tbody>
           </table>
         </div>
+        <Pagination page={page} pages={pages} total={total} limit={limit}
+          onPageChange={setPage} onLimitChange={n => { setLimit(n); setPage(1) }} />
       </Card>
 
       {showForm && (

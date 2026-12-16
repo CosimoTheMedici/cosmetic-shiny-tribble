@@ -498,31 +498,40 @@ export default function POSPage() {
   const { toasts, toast, dismiss } = useToast()
   const searchRef = useRef(null)
   const debouncedSearch = useDebounce(searchQuery, 300)
+  const [category, setCategory] = useState('')
+  const [categories, setCategories] = useState([])
+
+  useEffect(() => {
+    api.get('/categories').then(r => setCategories(r.data.categories)).catch(() => {})
+  }, [])
 
   // Auto-focus search on mount
   useEffect(() => {
     searchRef.current?.focus()
   }, [])
 
-  // Search products when query changes
+  // Search products when the query or category changes
   useEffect(() => {
-    if (!debouncedSearch.trim()) {
+    if (!debouncedSearch.trim() && !category) {
       setProducts([])
+      setSearching(false)
       return
     }
-    async function doSearch() {
-      setSearching(true)
-      try {
-        const { data } = await api.get('/products', { params: { search: debouncedSearch, limit: 20 } })
-        setProducts(data.products)
-      } catch {
-        setProducts([])
-      } finally {
-        setSearching(false)
-      }
-    }
-    doSearch()
-  }, [debouncedSearch])
+    const controller = new AbortController()
+    setSearching(true)
+    api.get('/products', {
+      params: { search: debouncedSearch, category, limit: category ? 60 : 20 },
+      signal: controller.signal,
+    }).then(({ data }) => {
+      setProducts(data.products)
+      setSearching(false)
+    }).catch(() => {
+      if (controller.signal.aborted) return
+      setProducts([])
+      setSearching(false)
+    })
+    return () => controller.abort()
+  }, [debouncedSearch, category])
 
   // Add product to cart
   function addToCart(product) {
@@ -718,6 +727,11 @@ export default function POSPage() {
                 <Loader2 size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground animate-spin" />
               )}
             </div>
+            <Select aria-label="Category" className="mt-2" value={category}
+              onChange={e => setCategory(e.target.value)}>
+              <option value="">All categories</option>
+              {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </Select>
             <p className="text-xs text-muted-foreground mt-1.5 hidden md:block">
               💡 Tip: Use keywords like "moisturizer", "hair oil", or scan barcode
             </p>
@@ -725,15 +739,15 @@ export default function POSPage() {
 
           {/* Product results */}
           <div className="flex-1 overflow-y-auto pb-4">
-            {searchQuery && !searching && products.length === 0 && (
+            {(searchQuery || category) && !searching && products.length === 0 && (
               <div className="text-center py-12 text-muted-foreground">
                 <Search size={32} className="mx-auto mb-2 opacity-30" />
-                <p>No products found for "{searchQuery}"</p>
+                <p>No products found{searchQuery && ` for "${searchQuery}"`}</p>
                 <p className="text-xs mt-1">Try different keywords or check spelling</p>
               </div>
             )}
 
-            {!searchQuery && (
+            {!searchQuery && !category && (
               <div className="text-center py-12 md:py-16 text-muted-foreground">
                 <ShoppingCart size={40} className="mx-auto mb-3 opacity-20" />
                 <p className="font-medium">Start typing to search for products</p>

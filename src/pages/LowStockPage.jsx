@@ -9,6 +9,9 @@ import { formatKES } from '../lib/utils'
 import { Card, Badge } from '../components/ui/index'
 import { Button } from '../components/ui/button'
 import useAuthStore from '../store/authStore'
+import { Input, Select } from '../components/ui/index'
+import Pagination from '../components/ui/pagination'
+import usePagination from '../hooks/usePagination'
 
 export default function LowStockPage() {
   const [products, setProducts] = useState([])
@@ -30,7 +33,19 @@ export default function LowStockPage() {
     load()
   }, [])
 
-  const estimatedCost = products.reduce(
+  const [search, setSearch] = useState('')
+  const [category, setCategory] = useState('')
+  const categoryNames = [...new Set(products.map(p => p.category_name).filter(Boolean))].sort()
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean)
+  const filtered = products.filter(p => {
+    if (category && p.category_name !== category) return false
+    const text = [p.name, p.brand, p.sku, p.category_name].join(' ').toLowerCase()
+    return words.every(w => text.includes(w))
+  })
+  const { pageItems, props: paging } = usePagination(filtered, `${search}|${category}`)
+  const visible = new Set(pageItems.map(p => p.id))
+
+  const estimatedCost = filtered.reduce(
     (sum, p) => sum + (p.units_needed * parseFloat(p.buying_price)), 0
   )
 
@@ -71,6 +86,16 @@ export default function LowStockPage() {
             </div>
           </div>
 
+          <div className="no-print flex flex-col sm:flex-row gap-3">
+            <Input placeholder="Search name, brand, SKU…" value={search}
+              onChange={e => setSearch(e.target.value)} className="flex-1" />
+            <Select aria-label="Category" value={category}
+              onChange={e => setCategory(e.target.value)} className="sm:w-52">
+              <option value="">All categories</option>
+              {categoryNames.map(c => <option key={c} value={c}>{c}</option>)}
+            </Select>
+          </div>
+
           {/* Shopping list table */}
           <Card>
             <div className="px-6 py-3 border-b border-border flex items-center gap-2">
@@ -92,8 +117,12 @@ export default function LowStockPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {products.map(p => (
-                    <tr key={p.id}>
+                  {filtered.length === 0 && (
+                    <tr><td colSpan="8" className="text-center py-8 text-muted-foreground">No products match your search</td></tr>
+                  )}
+                  {/* Rows on other pages are only hidden on screen, so printing still gives the full list */}
+                  {filtered.map(p => (
+                    <tr key={p.id} className={visible.has(p.id) ? '' : 'hidden print:table-row'}>
                       <td>
                         <div>
                           <p className="font-medium text-sm">{p.name}</p>
@@ -143,6 +172,7 @@ export default function LowStockPage() {
                 </tfoot>
               </table>
             </div>
+            <Pagination {...paging} />
           </Card>
         </>
       )}

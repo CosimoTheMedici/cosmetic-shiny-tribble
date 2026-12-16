@@ -2,7 +2,9 @@
 // SALES HISTORY PAGE — View all sales with filters
 // ============================================================
 import { useState, useEffect } from 'react'
-import { Search, Filter, Eye, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Search, Eye } from 'lucide-react'
+import Pagination from '../components/ui/pagination'
+import useDebounce from '../hooks/useDebounce'
 import api from '../lib/api'
 import { formatKES, formatDateTime, today } from '../lib/utils'
 import { Input, Select, Badge, Card, CardContent, CardHeader, CardTitle } from '../components/ui/index'
@@ -14,26 +16,44 @@ const PAYMENT_COLORS = { cash: 'default', mpesa: 'success', card: 'secondary', c
 export default function SalesHistoryPage() {
   const [sales, setSales] = useState([])
   const [loading, setLoading] = useState(true)
-  const [pagination, setPagination] = useState({ page: 1, pages: 1, total: 0 })
+  const [error, setError] = useState('')
+  const [page, setPage] = useState(1)
+  const [limit, setLimit] = useState(20)
+  const [pagination, setPagination] = useState({ pages: 1, total: 0 })
+  const [summary, setSummary] = useState({ revenue: 0, profit: 0 })
   const [selectedSale, setSelectedSale] = useState(null)
   const [saleItems, setSaleItems] = useState([])
+  const [search, setSearch] = useState('')
   const [filters, setFilters] = useState({ date_from: today(), date_to: today(), payment_method: '' })
   const { user } = useAuthStore()
+  const debouncedSearch = useDebounce(search.trim(), 300)
 
-  async function loadSales(page = 1) {
-    setLoading(true)
-    try {
-      const { data } = await api.get('/sales', {
-        params: { ...filters, page, limit: 20 }
-      })
-      setSales(data.sales)
-      setPagination(data.pagination)
-    } finally {
-      setLoading(false)
-    }
+  useEffect(() => { setPage(1) }, [debouncedSearch])
+
+  function setFilter(key, value) {
+    setFilters(f => ({ ...f, [key]: value }))
+    setPage(1)
   }
 
-  useEffect(() => { loadSales() }, [])
+  useEffect(() => {
+    const controller = new AbortController()
+    setLoading(true)
+    setError('')
+    api.get('/sales', {
+      params: { ...filters, search: debouncedSearch, page, limit },
+      signal: controller.signal,
+    }).then(({ data }) => {
+      setSales(data.sales)
+      setPagination(data.pagination)
+      if (data.summary) setSummary(data.summary)
+      setLoading(false)
+    }).catch(() => {
+      if (controller.signal.aborted) return
+      setError('Could not load sales. Check your connection and try again.')
+      setLoading(false)
+    })
+    return () => controller.abort()
+  }, [filters, debouncedSearch, page, limit])
 
   async function viewSale(sale) {
     const { data } = await api.get(`/sales/${sale.id}`)
@@ -41,8 +61,6 @@ export default function SalesHistoryPage() {
     setSaleItems(data.items)
   }
 
-  const totalRevenue = sales.reduce((sum, s) => sum + parseFloat(s.total_amount), 0)
-  const totalProfit = sales.reduce((sum, s) => sum + parseFloat(s.total_profit || 0), 0)
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -53,21 +71,26 @@ export default function SalesHistoryPage() {
       {/* Filters */}
       <Card>
         <CardContent className="pt-4">
+          <div className="relative mb-3">
+            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <Input placeholder="Search reference, product, customer, phone, M-Pesa code…"
+              className="pl-9" value={search} onChange={e => setSearch(e.target.value)} />
+          </div>
           <div className="flex flex-wrap gap-3">
             <div className="flex-1 min-w-36">
               <label className="text-xs text-muted-foreground mb-1 block">From</label>
               <Input type="date" value={filters.date_from}
-                onChange={e => setFilters(p => ({ ...p, date_from: e.target.value }))} />
+                onChange={e => setFilter('date_from', e.target.value)} />
             </div>
             <div className="flex-1 min-w-36">
               <label className="text-xs text-muted-foreground mb-1 block">To</label>
               <Input type="date" value={filters.date_to}
-                onChange={e => setFilters(p => ({ ...p, date_to: e.target.value }))} />
+                onChange={e => setFilter('date_to', e.target.value)} />
             </div>
             <div className="flex-1 min-w-36">
               <label className="text-xs text-muted-foreground mb-1 block">Payment</label>
               <Select value={filters.payment_method}
-                onChange={e => setFilters(p => ({ ...p, payment_method: e.target.value }))}>
+                onChange={e => setFilter('payment_method', e.target.value)}>
                 <option value="">All methods</option>
                 <option value="cash">Cash</option>
                 <option value="mpesa">M-Pesa</option>
@@ -75,12 +98,8 @@ export default function SalesHistoryPage() {
                 <option value="credit">Credit</option>
               </Select>
             </div>
-            <div className="flex items-end">
-              <Button onClick={() => loadSales(1)} className="gap-2">
-                <Filter size={15} /> Apply
-              </Button>
-            </div>
           </div>
+          {error && <p className="text-sm text-destructive mt-3">{error}</p>}
         </CardContent>
       </Card>
 
@@ -88,8 +107,8 @@ export default function SalesHistoryPage() {
       {sales.length > 0 && (
         <div className="grid grid-cols-3 gap-4">
           {[
-            { label: 'Total Revenue', value: formatKES(totalRevenue) },
-            { label: 'Total Profit', value: formatKES(totalProfit) },
+            { label: 'Total Revenue', value: formatKES(summary.revenue) },
+            { label: 'Total Profit', value: formatKES(summary.profit) },
             { label: 'Transactions', value: pagination.total },
           ].map(s => (
             <div key={s.label} className="stat-card text-center">
@@ -102,7 +121,7 @@ export default function SalesHistoryPage() {
 
       {/* Table */}
       <Card>
-        <div className="overflow-x-auto">
+        <div className={`overflow-x-auto transition-opacity ${loading && sales.length ? 'opacity-60' : ''}`}>
           <table className="w-full data-table">
             <thead>
               <tr>
@@ -116,7 +135,7 @@ export default function SalesHistoryPage() {
               </tr>
             </thead>
             <tbody>
-              {loading ? (
+              {loading && sales.length === 0 ? (
                 <tr><td colSpan="7" className="text-center py-8 text-muted-foreground">Loading...</td></tr>
               ) : sales.length === 0 ? (
                 <tr><td colSpan="7" className="text-center py-8 text-muted-foreground">No sales found for this period</td></tr>
@@ -144,24 +163,8 @@ export default function SalesHistoryPage() {
           </table>
         </div>
 
-        {/* Pagination */}
-        {pagination.pages > 1 && (
-          <div className="flex items-center justify-between px-4 py-3 border-t border-border">
-            <p className="text-sm text-muted-foreground">
-              Page {pagination.page} of {pagination.pages} ({pagination.total} sales)
-            </p>
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={() => loadSales(pagination.page - 1)}
-                disabled={pagination.page === 1}>
-                <ChevronLeft size={15} />
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => loadSales(pagination.page + 1)}
-                disabled={pagination.page === pagination.pages}>
-                <ChevronRight size={15} />
-              </Button>
-            </div>
-          </div>
-        )}
+        <Pagination page={page} pages={pagination.pages} total={pagination.total} limit={limit}
+          onPageChange={setPage} onLimitChange={n => { setLimit(n); setPage(1) }} />
       </Card>
 
       {/* Sale detail modal */}
